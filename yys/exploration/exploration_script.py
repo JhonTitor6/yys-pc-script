@@ -12,6 +12,10 @@ if TYPE_CHECKING:
     from tests.common.environment.base import GameEnvironment
 
 
+_EXIT_PROMPT = "yys/exploration/images/exploration_exit_prompt.png"
+_EXIT_CANCEL = "yys/exploration/images/exploration_exit_cancel.png"
+
+
 class ExplorationConfig(TypedDict, total=False):
     """探索脚本的可配置字段。"""
     max_battle_count: Annotated[int, ConfigMeta(
@@ -86,7 +90,8 @@ class ExplorationScript(YYSBaseScript):
         # 没找到怪次数
         self.idle_count = 0
 
-        # TODO: 图片匹配增加 场景（多个） 条件，当在某些场景下才进行匹配
+        # 蒙层下的挑战和设置仍能匹配，退出提示必须先消费这一帧。
+        self._register_image_match_event(ImageMatchConfig(_EXIT_PROMPT), self._cancel_exit)
         self._register_image_match_event(ImageMatchConfig("yys/exploration/images/exploration_boss_tiaozhan.bmp"),
                                          self.bg_left_click)
         self._register_image_match_event(ImageMatchConfig("yys/exploration/images/exploration_tiaozhan.bmp"),
@@ -108,6 +113,19 @@ class ExplorationScript(YYSBaseScript):
         self._register_image_match_event(ImageMatchConfig("yys/common/images/temp_sui_pian.bmp"), self.bg_left_click)
 
         self.logger.info("探索脚本初始化完成")
+
+    def _cancel_exit(self, point: tuple[int, int]) -> None:
+        """仅点击退出提示左下方识别到的取消按钮，超时不重复发送。"""
+        x, y = point
+        cancel = self.image_finder.bg_find_pic_by_cache(
+            _EXIT_CANCEL, x0=max(0, x - 220), y0=y, x1=x, y1=y + 130, similarity=0.9,
+        )
+        if cancel == (-1, -1):
+            raise RuntimeError("识别到退出探索提示，但未找到取消按钮，停止操作")
+        self.idle_count = 0
+        self.bg_left_click(cancel, x_range=0, y_range=0)
+        if not self.win_controller.wait_for_image_disappear(_EXIT_PROMPT, timeout=3):
+            raise RuntimeError("点击取消后退出探索提示仍未消失，停止操作")
 
     def _on_battle_end(self, point):
         """战斗结束处理"""
@@ -147,10 +165,20 @@ class ExplorationScript(YYSBaseScript):
             self.logger.debug("没有找到挑战按钮，往右移动...")
             random_sleep(1, 3)
 
-    def on_run(self):
+    def run(self) -> None:
+        """已在探索退出弹窗时直接接管，其他场景沿用章节入口。"""
+        self.image_finder.update_screenshot_cache()
+        if self.image_finder.bg_find_pic_by_cache(_EXIT_PROMPT) != (-1, -1):
+            self.run_business()
+            return
+        super().run()
+
+    def on_run(self) -> None:
+        """初始化探索进度，弹窗交给主循环处理。"""
         super().on_run()
         self.idle_count = 0
-        self.scene_manager.goto_scene("exploration")
+        if self.image_finder.bg_find_pic_by_cache(_EXIT_PROMPT) == (-1, -1):
+            self.scene_manager.goto_scene("exploration")
 
 
 if __name__ == '__main__':
